@@ -24,6 +24,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass, field, asdict
+from typing import Optional
 
 import httpx
 
@@ -125,7 +126,7 @@ def extract_with_rules(text: str) -> Record:
 
 
 # --------------------------------------------------------------------- OCR
-def ocr_tesseract(image_bytes: bytes) -> str | None:
+def ocr_tesseract(image_bytes: bytes) -> Optional[str]:
     if not shutil.which("tesseract"):
         return None
     with tempfile.NamedTemporaryFile(suffix=".png", delete=False) as f:
@@ -141,7 +142,7 @@ def ocr_tesseract(image_bytes: bytes) -> str | None:
         os.unlink(path)
 
 
-def _parse_llm_json(raw: str, provider: str) -> Record | None:
+def _parse_llm_json(raw: str, provider: str) -> Optional[Record]:
     m = re.search(r"\{.*\}", raw, re.S)
     if not m:
         return None
@@ -162,7 +163,7 @@ def _parse_llm_json(raw: str, provider: str) -> Record | None:
     return rec
 
 
-def extract_gemini(image_bytes: bytes, mime: str) -> Record | None:
+def extract_gemini(image_bytes: bytes, mime: str) -> Optional[Record]:
     key = os.environ.get("GEMINI_API_KEY")
     if not key:
         return None
@@ -182,7 +183,7 @@ def extract_gemini(image_bytes: bytes, mime: str) -> Record | None:
         return None
 
 
-def extract_groq(image_bytes: bytes, mime: str) -> Record | None:
+def extract_groq(image_bytes: bytes, mime: str) -> Optional[Record]:
     key = os.environ.get("GROQ_API_KEY")
     if not key:
         return None
@@ -204,7 +205,7 @@ def extract_groq(image_bytes: bytes, mime: str) -> Record | None:
 
 
 def extract(image_bytes: bytes, mime: str = "image/png",
-            ocr_text: str | None = None) -> Record:
+            ocr_text: Optional[str] = None) -> Record:
     """Main entry. ocr_text = text already extracted on the phone (ML Kit)."""
     rec = extract_gemini(image_bytes, mime) or extract_groq(image_bytes, mime)
     if rec is None:

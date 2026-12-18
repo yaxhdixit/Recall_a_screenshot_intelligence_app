@@ -10,12 +10,15 @@ import android.database.ContentObserver
 import android.net.Uri
 import android.os.Handler
 import android.os.IBinder
+import android.os.Build
 import android.os.Looper
+import android.content.pm.ServiceInfo
 import android.provider.MediaStore
 import androidx.core.app.NotificationCompat
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.NetworkType
+import androidx.work.ExistingWorkPolicy
 import androidx.work.OneTimeWorkRequestBuilder
 import androidx.work.WorkManager
 import androidx.work.workDataOf
@@ -39,7 +42,15 @@ class ScreenshotService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        startForeground(NOTIF_ID, buildNotification())
+        // Android 14+ requires the foreground-service type at start time too.
+        if (Build.VERSION.SDK_INT >= 34) {
+            startForeground(
+                NOTIF_ID, buildNotification(),
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_DATA_SYNC
+            )
+        } else {
+            startForeground(NOTIF_ID, buildNotification())
+        }
         // Baseline: ignore everything that already exists on first run,
         // so enabling the service doesn't upload your whole history.
         if (Prefs.lastProcessedId(this) < 0) {
@@ -54,6 +65,7 @@ class ScreenshotService : Service() {
         contentResolver.registerContentObserver(
             MediaStore.Images.Media.EXTERNAL_CONTENT_URI, true, obs
         )
+        Prefs.setLastEvent(this, "Capture service started")
         scanForNewScreenshots()
     }
 
@@ -78,25 +90,31 @@ class ScreenshotService : Service() {
     }
 
     private fun latestScreenshotId(): Long {
-        queryScreenshots(afterId = -1, limit = 1).firstOrNull()?.let { return it.first }
+        // Newest first: baselining to the oldest id would upload history.
+        queryScreenshots(afterId = -1, limit = 1, newestFirst = true)
+            .firstOrNull()?.let { return it.first }
         return 0L
     }
 
     /** Returns list of (id, dateAddedSeconds) for screenshots after [afterId]. */
-    private fun queryScreenshots(afterId: Long, limit: Int = 50): List<Pair<Long, Long>> {
+    private fun queryScreenshots(afterId: Long, limit: Int = 50, newestFirst: Boolean = false): List<Pair<Long, Long>> {
         val results = mutableListOf<Pair<Long, Long>>()
         val projection = arrayOf(
             MediaStore.Images.Media._ID,
             MediaStore.Images.Media.DATE_ADDED
         )
+        // Match by folder OR filename, any case: OxygenOS variants save to
+        // Pictures/Screenshots, DCIM/Screenshots, or name files Screenshot_*.
         val selection =
-            "${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? AND ${MediaStore.Images.Media._ID} > ?"
-        val args = arrayOf("%Screenshots%", afterId.toString())
+            "(${MediaStore.Images.Media.RELATIVE_PATH} LIKE ? OR " +
+            "${MediaStore.Images.Media.DISPLAY_NAME} LIKE ?) AND " +
+            "${MediaStore.Images.Media._ID} > ?"
+        val args = arrayOf("%screenshot%", "%screenshot%", afterId.toString())
         try {
             contentResolver.query(
                 MediaStore.Images.Media.EXTERNAL_CONTENT_URI,
                 projection, selection, args,
-                "${MediaStore.Images.Media._ID} ASC"
+                if (newestFirst) "${MediaStore.Images.Media._ID} DESC" else "${MediaStore.Images.Media._ID} ASC"
             )?.use { cursor ->
                 val idCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media._ID)
                 val dateCol = cursor.getColumnIndexOrThrow(MediaStore.Images.Media.DATE_ADDED)
@@ -105,7 +123,7 @@ class ScreenshotService : Service() {
                 }
             }
         } catch (e: SecurityException) {
-            // READ_MEDIA_IMAGES not granted yet; MainActivity asks for it.
+            Prefs.setLastEvent(this, "No photo permission — grant 'Allow all' in Settings > Apps > Recall > Permissions")
         }
         return results
     }
@@ -113,7 +131,11 @@ class ScreenshotService : Service() {
     private fun scanForNewScreenshots() {
         val lastId = Prefs.lastProcessedId(this)
         val fresh = queryScreenshots(afterId = lastId)
-        if (fresh.isEmpty()) return
+        if (fresh.isEmpty()) {
+            Prefs.setLastEvent(this, "Scan ran, 0 new screenshots (baseline id $lastId)")
+            return
+        }
+        Prefs.setLastEvent(this, "Detected ${fresh.size} new screenshot(s), uploading…")
         val fmt = SimpleDateFormat("yyyy-MM-dd HH:mm:ss", Locale.US)
         for ((id, dateAdded) in fresh) {
             val uri = ContentUris.withAppendedId(
@@ -133,7 +155,9 @@ class ScreenshotService : Service() {
                 )
                 .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
                 .build()
-            WorkManager.getInstance(this).enqueue(request)
+            WorkManager.getInstance(this).enqueueUniqueWork(
+                    "upload-$id", ExistingWorkPolicy.KEEP, request
+                )
         }
         Prefs.setLastProcessedId(this, fresh.maxOf { it.first })
     }
@@ -143,12 +167,12 @@ class ScreenshotService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         manager.createNotificationChannel(
             NotificationChannel(
-                channelId, "Screenshot Memory",
+                channelId, "Recall",
                 NotificationManager.IMPORTANCE_LOW
             )
         )
         return NotificationCompat.Builder(this, channelId)
-            .setContentTitle("Screenshot Memory is on")
+            .setContentTitle("Recall is on")
             .setContentText("New screenshots will be saved to your sheet")
             .setSmallIcon(android.R.drawable.ic_menu_camera)
             .setOngoing(true)

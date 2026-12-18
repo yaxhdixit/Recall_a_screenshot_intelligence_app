@@ -11,15 +11,46 @@ Endpoints:
 """
 from __future__ import annotations
 
+from typing import Optional
+
 import os
 import time
 
+
+def _load_dotenv():
+    """Load KEY=VALUE lines from a .env file next to this file.
+
+    Stdlib only (no python-dotenv dependency). Real environment
+    variables win over .env values.
+    """
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env")
+    try:
+        with open(path) as f:
+            lines = f.readlines()
+    except OSError:
+        return
+    for line in lines:
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        if line.startswith("export "):
+            line = line[len("export "):]
+        key, _, value = line.partition("=")
+        key = key.strip()
+        value = value.strip().strip('"').strip("'")
+        if key and key not in os.environ:
+            os.environ[key] = value
+
+
+_load_dotenv()
+
 from fastapi import FastAPI, File, Form, Header, HTTPException, UploadFile
-from fastapi.responses import HTMLResponse
+from fastapi.responses import FileResponse, HTMLResponse
 
 import db
 import extractor
 import sheets_sync
+from home_html import HOME_HTML
 
 API_KEY = os.environ.get("INGEST_API_KEY", "")
 IMAGE_DIR = os.path.join(os.path.dirname(__file__), "images")
@@ -29,8 +60,9 @@ app = FastAPI(title="Screenshot Memory")
 db.init_db()
 
 
-def _check_key(x_api_key: str | None) -> None:
-    if API_KEY and x_api_key != API_KEY:
+def _check_key(x_api_key: Optional[str], key: Optional[str] = None) -> None:
+    # Header for the app; ?key= for browser <img> tags that can't set headers.
+    if API_KEY and x_api_key != API_KEY and key != API_KEY:
         raise HTTPException(401, "bad or missing X-API-Key")
 
 
@@ -45,7 +77,7 @@ async def ingest(
     captured_at: str = Form(""),
     source_app: str = Form(""),
     ocr_text: str = Form(""),
-    x_api_key: str | None = Header(None),
+    x_api_key: Optional[str] = Header(None),
 ):
     _check_key(x_api_key)
     data = await image.read()
@@ -69,37 +101,31 @@ async def ingest(
 
 
 @app.get("/search")
-def search(q: str = "", category: str | None = None, limit: int = 50,
-           x_api_key: str | None = Header(None)):
-    _check_key(x_api_key)
-    return {"results": db.search(q, category, limit)}
+def search(q: str = "", category: Optional[str] = None, limit: int = 100,
+           key: Optional[str] = None,
+           x_api_key: Optional[str] = Header(None)):
+    _check_key(x_api_key, key)
+    return {"results": db.search(q, category, limit),
+            "categories": db.category_counts()}
 
 
 @app.get("/items")
-def items(limit: int = 50, x_api_key: str | None = Header(None)):
-    _check_key(x_api_key)
+def items(limit: int = 100, key: Optional[str] = None,
+          x_api_key: Optional[str] = Header(None)):
+    _check_key(x_api_key, key)
     return {"results": db.recent(limit)}
+
+
+@app.get("/image/{item_id}")
+def image(item_id: int, key: Optional[str] = None,
+          x_api_key: Optional[str] = Header(None)):
+    _check_key(x_api_key, key)
+    item = db.get_item(item_id)
+    if not item or not os.path.exists(item["image_path"] or ""):
+        raise HTTPException(404, "image not found")
+    return FileResponse(item["image_path"])
 
 
 @app.get("/", response_class=HTMLResponse)
 def home():
-    return """<!doctype html><meta charset=utf-8>
-<title>Screenshot Memory</title>
-<style>body{font-family:system-ui;max-width:720px;margin:40px auto;padding:0 16px}
-input{width:100%;padding:12px;font-size:16px;border:1px solid #ccc;border-radius:10px}
-.card{border:1px solid #e5e5e5;border-radius:12px;padding:12px 16px;margin:12px 0}
-.tag{background:#eef;border-radius:20px;padding:2px 10px;font-size:12px;margin-right:6px}
-small{color:#777}</style>
-<h2>📸 Screenshot Memory</h2>
-<input id=q placeholder="Search your screenshots… (e.g. train ticket, ₹, invoice)">
-<div id=out></div>
-<script>
-const q=document.getElementById('q'),out=document.getElementById('out');
-async function run(){const r=await fetch('/search?q='+encodeURIComponent(q.value));
-const d=await r.json();out.innerHTML=d.results.map(i=>`<div class=card>
-<b>${i.summary||'(no summary)'}</b><br><small>${i.captured_at||''} · ${i.category}</small><br>
-${(i.tags||[]).map(t=>`<span class=tag>${t}</span>`).join('')}
-<pre style="white-space:pre-wrap">${(i.full_text||'').slice(0,400)}</pre></div>`).join('')
-||'<p>No matches.</p>';}
-q.addEventListener('input',run);run();
-</script>"""
+    return HOME_HTML

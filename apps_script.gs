@@ -12,7 +12,7 @@
 // Each POST appends one row to "All" and one to the category tab
 // (created automatically). Headers are written on first use.
 
-const SECRET = 'change-me';
+const SECRET = 'memory_for_a_reason';
 const HEADERS = ['Captured At', 'Category', 'Summary', 'Amounts', 'Dates',
   'Links', 'Phones', 'Emails', 'IDs', 'Tags', 'Action Items',
   'Source App', 'Full Text'];

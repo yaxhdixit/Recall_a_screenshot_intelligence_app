@@ -1,6 +1,8 @@
 """SQLite storage with FTS5 full-text search. Zero cost, zero config."""
 from __future__ import annotations
 
+from typing import Optional
+
 import json
 import os
 import sqlite3
@@ -70,7 +72,7 @@ def _row_to_dict(r: sqlite3.Row) -> dict:
     return d
 
 
-def search(query: str, category: str | None = None, limit: int = 50) -> list[dict]:
+def search(query: str, category: Optional[str] = None, limit: int = 50) -> list[dict]:
     with _conn() as c:
         if query.strip():
             # Quote each term so user input can't break FTS5 syntax.
@@ -91,3 +93,17 @@ def search(query: str, category: str | None = None, limit: int = 50) -> list[dic
 
 def recent(limit: int = 50) -> list[dict]:
     return search("", limit=limit)
+
+
+def get_item(item_id: int) -> Optional[dict]:
+    with _conn() as c:
+        row = c.execute("SELECT * FROM items WHERE id=?", (item_id,)).fetchone()
+        return _row_to_dict(row) if row else None
+
+
+def category_counts() -> dict:
+    with _conn() as c:
+        rows = c.execute(
+            "SELECT category, COUNT(*) n FROM items GROUP BY category ORDER BY n DESC"
+        ).fetchall()
+        return {r["category"]: r["n"] for r in rows}
